@@ -103,6 +103,21 @@ export function computeStandings(players: Player[], scores: Score[]): Standing[]
   return list.sort((a, b) => b.total - a.total || b.games - a.games);
 }
 
+/** 依月份（台灣時間）分開算的排行，key 為 YYYY-MM；只列有對局的月份 */
+export function standingsByMonth(players: Player[], games: Game[], scores: Score[]): Record<string, Standing[]> {
+  const monthOfGame = new Map(games.map((g) => [g.id, monthOf(g.played_at)]));
+  const byMonth = new Map<string, Score[]>();
+  for (const s of scores) {
+    const k = monthOfGame.get(s.game_id);
+    if (!k) continue;
+    if (!byMonth.has(k)) byMonth.set(k, []);
+    byMonth.get(k)!.push(s);
+  }
+  const out: Record<string, Standing[]> = {};
+  for (const [k, list] of byMonth) out[k] = computeStandings(players, list);
+  return out;
+}
+
 /** 每位玩家依場次順序的累計分數，給走勢圖用（games 需由舊到新） */
 export function cumulativeSeries(players: Player[], games: Game[], scores: Score[]) {
   const byGame = new Map<string, Map<string, number>>();
