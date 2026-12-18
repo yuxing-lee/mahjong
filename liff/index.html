@@ -187,6 +187,7 @@
   .kpis.one { grid-template-columns: 1fr; }
   .expform { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 8px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chipbtn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   .chipbtn { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--ink); }
   .exprow { display: flex; gap: 8px; margin-bottom: 8px; }
   .exprow input { flex: 1; min-width: 0; height: 40px; border-radius: 10px; border: 1px solid var(--line); padding: 0 10px; font: inherit; background: #fff; color: var(--ink); }
@@ -246,7 +247,7 @@
       </div>
     </section>
 
-    <section id="tab-rank"><div class="card" id="rankList"></div></section>
+    <section id="tab-rank"><div class="chips" id="rankMonths" role="tablist" aria-label="排行範圍"></div><div class="card" id="rankList"></div></section>
 
     <section id="tab-analysis">
       <div class="card">
@@ -321,9 +322,9 @@ const demo = (() => {
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
   const ME = "demo-admin";
 
-  function standings() {
+  function standings(scores = db.scores) {
     const m = new Map(db.players.map((p) => [p.id, { player_id: p.id, name: p.name, total: 0, games: 0, wins: 0, winRate: 0, avg: 0, best: 0, worst: 0 }]));
-    for (const s of db.scores) {
+    for (const s of scores) {
       const st = m.get(s.player_id); if (!st) continue;
       if (!st.games) { st.best = st.worst = s.points; }
       st.total += s.points; st.games++; if (s.points > 0) st.wins++;
@@ -332,6 +333,13 @@ const demo = (() => {
     const list = [...m.values()];
     for (const st of list) { st.winRate = st.games ? st.wins / st.games : 0; st.avg = st.games ? Math.round(st.total / st.games * 10) / 10 : 0; }
     return list.sort((a, b) => b.total - a.total || b.games - a.games);
+  }
+  function standingsByMonth() {
+    const mk = (iso) => { const d = new Date(new Date(iso).getTime() + 8 * 3600e3); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`; };
+    const gm = new Map(db.games.map((g) => [g.id, mk(g.played_at)]));
+    const by = {};
+    for (const sc of db.scores) { const k = gm.get(sc.game_id); if (k) (by[k] ||= []).push(sc); }
+    return Object.fromEntries(Object.entries(by).map(([k, l]) => [k, standings(l)]));
   }
   function series() {
     const run = new Map(db.players.map((p) => [p.id, 0]));
@@ -370,7 +378,7 @@ const demo = (() => {
         room: { name: "試玩房間", code: "DEMO01", linked: false },
         me: { isAdmin: true, player: db.players.find((p) => p.line_user_id === ME)?.id ?? null },
         players: db.players.map((p) => ({ id: p.id, name: p.name, claimed: !!p.line_user_id, house: !!p.is_house })),
-        standings: standings(), series: series(), totalGames: db.games.length,
+        standings: standings(), standingsByMonth: standingsByMonth(), series: series(), totalGames: db.games.length,
         expenses: [...(db.expenses || [])].sort((a, b) => b.spent_at.localeCompare(a.spent_at)),
         houseMonths: houseLedgerLocal(),
         recent: db.games.map((g, i) => ({ g, no: i + 1 })).slice(-30).reverse().map(({ g, no }) => ({
@@ -672,8 +680,17 @@ $("#addBtn").onclick = async () => {
   catch (e) { toast(e.message); }
 };
 
+let rankMonth = null; // null＝當月；"all"＝全部；"YYYY-MM"
+const thisMonthKey = () => ymd(new Date()).slice(0, 7);
+const rankMonthLabel = (k) => { const [y, m] = k.split("-"); return Number(y) === new Date().getFullYear() ? `${Number(m)} 月` : `${y}/${Number(m)}`; };
 function renderRank() {
-  const list = data.standings.filter((s) => s.games > 0);
+  const cur = thisMonthKey(), by = data.standingsByMonth || {};
+  const sel = rankMonth || cur;
+  const keys = [...new Set([cur, ...Object.keys(by)])].sort().reverse();
+  $("#rankMonths").innerHTML = [...keys.map((k) => [k, k === cur ? `本月` : rankMonthLabel(k)]), ["all", "全部"]]
+    .map(([k, t]) => `<button type="button" class="chipbtn${k === sel ? " on" : ""}" data-m="${k}" aria-pressed="${k === sel}">${t}</button>`).join("");
+  $("#rankMonths").querySelectorAll(".chipbtn").forEach((b) => b.onclick = () => { rankMonth = b.dataset.m; renderRank(); });
+  const list = (sel === "all" ? data.standings : (by[sel] || [])).filter((s) => s.games > 0);
   $("#rankList").innerHTML = list.length ? list.map((s, i) => `
     <div class="rank">
       <div class="medal">${i + 1}</div>
@@ -682,7 +699,7 @@ function renderRank() {
         <div class="meta">${s.games} 場・勝率 ${Math.round(s.winRate * 100)}%・場均 <span class="num">${signed(s.avg)}</span>・最佳 <span class="num">${signed(s.best)}</span></div>
       </div>
       <div class="total ${cls(s.total)}">${signed(s.total)}</div>
-    </div>`).join("") : `<div class="empty">還沒有任何對局</div>`;
+    </div>`).join("") : `<div class="empty">${sel === "all" ? "還沒有任何對局" : `${rankMonthLabel(sel)}還沒有對局`}</div>`;
 }
 
 // ---------- 分析 ----------

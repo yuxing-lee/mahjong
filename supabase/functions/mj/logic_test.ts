@@ -173,3 +173,22 @@ Deno.test("houseLedger", () => {
     { month: "2026-08", income: 0, expense: 50, net: -50, games: 0 },
   ]);
 });
+
+import { standingsByMonth } from "./logic.ts";
+Deno.test("standingsByMonth：依台灣時間分月，各月獨立計算", () => {
+  const P = [{ id: "a", name: "A" }, { id: "b", name: "B" }] as never[];
+  const games = [
+    { id: "g1", played_at: "2026-10-31T15:00:00Z" }, // 台灣 10/31 23:00
+    { id: "g2", played_at: "2026-10-31T16:30:00Z" }, // 台灣 11/1 00:30
+  ] as never[];
+  const scores = [
+    { game_id: "g1", player_id: "a", points: 100 }, { game_id: "g1", player_id: "b", points: -100 },
+    { game_id: "g2", player_id: "a", points: -30 }, { game_id: "g2", player_id: "b", points: 30 },
+  ] as never[];
+  const r = standingsByMonth(P, games, scores);
+  assertEquals(Object.keys(r).sort(), ["2026-10", "2026-11"]);
+  assertEquals(r["2026-10"][0].name, "A");
+  assertEquals(r["2026-10"][0].total, 100);
+  assertEquals(r["2026-11"][0].name, "B");
+  assertEquals(r["2026-11"][0].total, 30);
+});

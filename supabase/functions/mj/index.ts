@@ -24,7 +24,7 @@
 
 import {
   type Analysis, computeAnalysis, computeStandings, cumulativeSeries, formatGameLine, houseLedger, makeRoomCode,
-  monthOf, parseExpenseText, parseScoreText, signed, type Standing, validateEntries, validateSplit,
+  monthOf, parseExpenseText, parseScoreText, signed, type Standing, standingsByMonth, validateEntries, validateSplit,
 } from "./logic.ts";
 import { checkExpense, isRoomAdmin, makeStore, parsePlayedAt, type Room, UserError } from "./store.ts";
 
@@ -566,6 +566,7 @@ async function handleApi(req: Request, route: string) {
       me: { isAdmin, player: players.find((p) => p.line_user_id === me.userId)?.id ?? null },
       players: players.map((p) => ({ id: p.id, name: p.name, claimed: !!p.line_user_id, house: !!p.is_house })),
       standings: computeStandings(players, scores),
+      standingsByMonth: standingsByMonth(players, games, scores),
       series: cumulativeSeries(players, games, scores),
       recent,
       totalGames: games.length,
