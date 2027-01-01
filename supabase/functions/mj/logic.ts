@@ -195,6 +195,30 @@ export function monthOf(iso: string): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
+/** "2026-12" → 「12 月」；不是今年就帶年份「2025 年 12 月」 */
+export function monthLabel(month: string, current: string): string {
+  const [y, m] = month.split("-");
+  return y === current.slice(0, 4) ? `${Number(m)} 月` : `${y} 年 ${Number(m)} 月`;
+}
+
+/**
+ * 解析 /戰績 後面的範圍，回傳 "YYYY-MM"、"all"，看不懂則 null。
+ * 沒打＝當月；只打月份時取最近的那一個（1 月時打「12」＝去年 12 月）。
+ */
+export function parseMonthArg(arg: string, current: string): string | null {
+  const t = arg.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\s+/g, "");
+  if (["", "本月", "這個月", "當月"].includes(t)) return current;
+  if (["全部", "累計", "總計"].includes(t)) return "all";
+  const [cy, cm] = current.split("-").map(Number);
+  const key = (y: number, m: number) => `${y}-${String(m).padStart(2, "0")}`;
+  if (["上月", "上個月"].includes(t)) return cm === 1 ? key(cy - 1, 12) : key(cy, cm - 1);
+  const hit = t.match(/^(?:(\d{4})[-/.年])?(\d{1,2})月?$/);
+  if (!hit) return null;
+  const m = Number(hit[2]);
+  if (m < 1 || m > 12) return null;
+  return key(hit[1] ? Number(hit[1]) : m > cm ? cy - 1 : cy, m);
+}
+
 /**
  * 以某位玩家為主角的分析。games 需由舊到新。
  * 「贏」的定義和排行一致：該場得分 > 0。

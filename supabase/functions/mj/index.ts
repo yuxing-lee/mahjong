@@ -24,7 +24,7 @@
 
 import {
   type Analysis, computeAnalysis, computeStandings, cumulativeSeries, formatGameLine, houseLedger, makeRoomCode,
-  monthOf, parseExpenseText, parseScoreText, signed, type Standing, standingsByMonth, validateEntries, validateSplit,
+  monthLabel, monthOf, parseMonthArg, parseExpenseText, parseScoreText, signed, type Standing, standingsByMonth, validateEntries, validateSplit,
 } from "./logic.ts";
 import { checkExpense, isRoomAdmin, makeStore, parsePlayedAt, type Room, UserError } from "./store.ts";
 
@@ -142,7 +142,23 @@ const liffUrl = (room: Room, tab?: string) =>
 
 // ───────────────────────── 訊息樣式 ─────────────────────────
 
-function standingsFlex(room: Room, list: Standing[], title = "目前戰績"): Message {
+/** scope 是 "YYYY-MM" 或 "all"；months 是有對局的月份，用來做切換按鈕 */
+function standingsFlex(room: Room, list: Standing[], scope: string, months: string[], current: string): Message {
+  const title = scope === "all" ? "全部戰績" : `${monthLabel(scope, current)}戰績`;
+  const btn = (label: string, arg: string) => ({
+    type: "button", style: "secondary", height: "sm", flex: 1,
+    action: { type: "message", label, text: arg ? `/戰績 ${arg}` : "/戰績" },
+  });
+  const monthBtn = (m: string, label: string) => btn(label, m === current ? "" : m);
+  const short = (m: string) => m.slice(0, 4) === current.slice(0, 4) ? `${Number(m.slice(5))}月` : `${m.slice(2, 4)}/${Number(m.slice(5))}`;
+  const keys = [...new Set([current, ...months])].sort();
+  const prev = keys.filter((m) => m < scope).at(-1);
+  const next = keys.find((m) => m > scope);
+  const nav = scope === "all" ? [monthBtn(current, "本月")] : [
+    ...(prev ? [monthBtn(prev, `‹ ${short(prev)}`)] : []),
+    btn("全部", "全部"),
+    ...(next ? [monthBtn(next, `${short(next)} ›`)] : []),
+  ];
   const rows = list.filter((s) => s.games > 0).slice(0, 12).map((s, i) => ({
     type: "box", layout: "horizontal", spacing: "sm",
     contents: [
@@ -164,12 +180,12 @@ function standingsFlex(room: Room, list: Standing[], title = "目前戰績"): Me
           { type: "text", text: room.name, weight: "bold", size: "lg" },
           { type: "text", text: title, size: "xs", color: "#888888" },
           { type: "separator" },
-          ...(rows.length ? rows : [{ type: "text", text: "還沒有任何對局", size: "sm", color: "#888888" }]),
+          ...(rows.length ? rows : [{ type: "text", text: scope === "all" ? "還沒有任何對局" : "這個月還沒有對局", size: "sm", color: "#888888" }]),
         ],
       },
       footer: {
-        type: "box", layout: "vertical",
-        contents: [{
+        type: "box", layout: "vertical", spacing: "sm",
+        contents: [{ type: "box", layout: "horizontal", spacing: "sm", contents: nav }, {
           type: "button", style: "primary", color: "#1F2937", height: "sm",
           action: { type: "uri", label: "開啟記分頁", uri: liffUrl(room) },
         }],
@@ -268,7 +284,8 @@ const HELP = [
   "/開房 房間名稱　把這個群組設成計分房（建房的人是管理員）",
   "/加人 小明 阿華 老王　加入玩家",
   "/記 小明+100 阿華-30 老王-70　記一場（總和要是 0）",
-  "/戰績　看排行榜",
+  "/戰績　看這個月的排行榜",
+  "/戰績 12月　看某個月（也可以打「上個月」「全部」）",
   "/最近　看最近 5 場",
   "/分析 名字　某人的勝率、最順的同桌、剋星（不打名字＝看自己）",
   "/撤銷　刪掉最後一場（管理員）",
@@ -372,8 +389,13 @@ async function handleEvent(ev: any) {
 
       case "/戰績":
       case "/排行": {
-        const [players, { scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
-        return void await r([standingsFlex(room, computeStandings(players, scores))]);
+        const current = monthOf(new Date().toISOString());
+        const scope = parseMonthArg(args, current);
+        if (!scope) return void await r([text("用法：/戰績（本月）、/戰績 12月、/戰績 2026/12、/戰績 上個月、/戰績 全部")]);
+        const [players, { games, scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
+        const byMonth = standingsByMonth(players, games, scores);
+        const list = scope === "all" ? computeStandings(players, scores) : byMonth[scope] ?? [];
+        return void await r([standingsFlex(room, list, scope, Object.keys(byMonth), current)]);
       }
 
       case "/管理員": {
@@ -596,7 +618,7 @@ async function handleApi(req: Request, route: string) {
       const line = entries.map((e: { player_id: string; points: number }) => ({ name: names.get(e.player_id) ?? "?", points: e.points }));
       // 補記的牌局依日期排序，不一定是最後一場
       const no = games.findIndex((g) => g.id === gameId) + 1 || games.length;
-      // 主動推播會計入官方帳號訊息額度；只推一則文字（累計請看 /戰績）
+      // 主動推播會計入官方帳號訊息額度；只推一則文字（累計請看 /戰績 全部）
       await push(room.line_group_id, [text(gameResultText(room, line, no, playedAt))]);
     }
     return json({ ok: true });

@@ -192,3 +192,20 @@ Deno.test("standingsByMonth：依台灣時間分月，各月獨立計算", () =>
   assertEquals(r["2026-11"][0].name, "B");
   assertEquals(r["2026-11"][0].total, 30);
 });
+
+import { monthLabel, parseMonthArg } from "./logic.ts";
+Deno.test("parseMonthArg：預設當月、跨年、各種寫法", () => {
+  const p = (s: string, cur = "2027-01") => parseMonthArg(s, cur);
+  assertEquals(p(""), "2027-01");
+  assertEquals(p("本月"), "2027-01");
+  assertEquals(p("12"), "2026-12");
+  assertEquals(p("１２ 月"), "2026-12");
+  assertEquals(p("1月"), "2027-01");
+  assertEquals(p("上個月"), "2026-12");
+  assertEquals(p("上月", "2027-05"), "2027-04");
+  for (const s of ["2026/9", "2026-09", "2026年9月"]) assertEquals(p(s), "2026-09");
+  assertEquals(p("全部"), "all");
+  for (const s of ["0", "13月", "小明"]) assertEquals(p(s), null);
+  assertEquals(monthLabel("2026-12", "2027-01"), "2026 年 12 月");
+  assertEquals(monthLabel("2027-01", "2027-01"), "1 月");
+});
