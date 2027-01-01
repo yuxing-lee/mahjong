@@ -187,6 +187,9 @@
   .kpis.one { grid-template-columns: 1fr; }
   .expform { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 8px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chips.months { flex-wrap: nowrap; overflow-x: auto; }
+  .chips.months[hidden] { display: none; }
+  .chips.months .chipbtn { flex: none; }
   .chipbtn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   .chipbtn { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--ink); }
   .exprow { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -247,7 +250,9 @@
       </div>
     </section>
 
-    <section id="tab-rank"><div class="chips" id="rankMonths" role="tablist" aria-label="排行範圍"></div><div class="card" id="rankList"></div></section>
+    <div class="chips months" id="months" role="group" aria-label="月份"></div>
+
+    <section id="tab-rank"><div class="card" id="rankList"></div></section>
 
     <section id="tab-analysis">
       <div class="card">
@@ -262,8 +267,8 @@
       <div class="muted" style="margin:0 2px 8px">點名字選要看誰（最多 6 人），其他人是淡灰色的線。</div>
       <div class="picks" id="trendPick"></div>
       <div class="card" style="height:320px"><canvas id="chart"></canvas></div>
-      <div class="card empty" id="chartEmpty" hidden>還沒有任何對局</div>
-      <div class="muted">每一點是該場結束後的累計分數，台費帳戶不列入。</div>
+      <div class="card empty" id="chartEmpty" hidden></div>
+      <div class="muted">每一點是該場結束後的累計分數（選了月份就從該月第一場開始算），台費帳戶不列入。</div>
     </section>
 
     <section id="tab-history"><div id="expenses"></div><div id="history"></div></section>
@@ -292,6 +297,8 @@ const API_BASE = "https://hofjzjhqizukceosjufr.supabase.co/functions/v1/mj/api";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const signed = (n) => (n > 0 ? "+" : "") + n;
+/** 以台灣時間算月份 "YYYY-MM"，和後端 monthOf 一致 */
+const monthKey = (t) => { const d = new Date(new Date(t).getTime() + 8 * 3600e3); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`; };
 const cls = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
 
 let idToken = "", roomCode = "", data = null, chart = null;
@@ -335,8 +342,7 @@ const demo = (() => {
     return list.sort((a, b) => b.total - a.total || b.games - a.games);
   }
   function standingsByMonth() {
-    const mk = (iso) => { const d = new Date(new Date(iso).getTime() + 8 * 3600e3); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`; };
-    const gm = new Map(db.games.map((g) => [g.id, mk(g.played_at)]));
+    const gm = new Map(db.games.map((g) => [g.id, monthKey(g.played_at)]));
     const by = {};
     for (const sc of db.scores) { const k = gm.get(sc.game_id); if (k) (by[k] ||= []).push(sc); }
     return Object.fromEntries(Object.entries(by).map(([k, l]) => [k, standings(l)]));
@@ -351,12 +357,16 @@ const demo = (() => {
         sr.values.push(run.get(sr.player_id));
       }
     }
-    return { labels: db.games.map((_, i) => `#${i + 1}`), series: out };
+    return { labels: db.games.map((_, i) => `#${i + 1}`), months: db.games.map((g) => monthKey(g.played_at)), series: out };
   }
   const name = (id) => db.players.find((p) => p.id === id)?.name ?? "?";
+  const gameCards = (month) => db.games.map((g, i) => ({ g, no: i + 1 }))
+    .filter(({ g }) => !month || monthKey(g.played_at) === month).reverse().map(({ g, no }) => ({
+      id: g.id, played_at: g.played_at, note: g.note, no,
+      scores: db.scores.filter((s) => s.game_id === g.id).map((s) => ({ player_id: s.player_id, name: name(s.player_id), points: s.points })).sort((a, b) => b.points - a.points),
+    }));
   /** 和後端 houseLedger 同樣的算法 */
   function houseLedgerLocal() {
-    const monthKey = (iso) => { const d = new Date(new Date(iso).getTime() + 8 * 3600e3); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`; };
     const house = new Set(db.players.filter((p) => p.is_house).map((p) => p.id));
     const gm = new Map(db.games.map((g) => [g.id, monthKey(g.played_at)]));
     const m = new Map(), counted = new Set();
@@ -381,11 +391,11 @@ const demo = (() => {
         standings: standings(), standingsByMonth: standingsByMonth(), series: series(), totalGames: db.games.length,
         expenses: [...(db.expenses || [])].sort((a, b) => b.spent_at.localeCompare(a.spent_at)),
         houseMonths: houseLedgerLocal(),
-        recent: db.games.map((g, i) => ({ g, no: i + 1 })).slice(-30).reverse().map(({ g, no }) => ({
-          id: g.id, played_at: g.played_at, note: g.note, no,
-          scores: db.scores.filter((s) => s.game_id === g.id).map((s) => ({ player_id: s.player_id, name: name(s.player_id), points: s.points })).sort((a, b) => b.points - a.points),
-        })),
+        recent: gameCards().slice(0, 30),
       };
+    }
+    if (route === "games") {
+      return { games: gameCards(new URLSearchParams(path.split("?")[1]).get("month")) };
     }
     if (route === "game") {
       const sc = body.scores || [];
@@ -436,10 +446,11 @@ const demo = (() => {
       db.players.push({ id: uid(), name: n, line_user_id: null }); save(); return { ok: true };
     }
     if (route === "analysis") {
-      const pid = new URLSearchParams(path.split("?")[1] || "").get("player");
-      const a = analyzeLocal(pid, db.players, db.games, db.scores);
-      if (!a) throw new Error("找不到這位玩家");
-      return { ...a, minPairGames: 3 };
+      const q = new URLSearchParams(path.split("?")[1] || ""), pid = q.get("player"), month = q.get("month");
+      const all = analyzeLocal(pid, db.players, db.games, db.scores);
+      if (!all) throw new Error("找不到這位玩家");
+      const a = month && month !== "all" ? analyzeLocal(pid, db.players, db.games.filter((g) => monthKey(g.played_at) === month), db.scores) : all;
+      return { ...a, months: all.months, minPairGames: 3 };
     }
     if (route === "claim") {
       const p = db.players.find((x) => x.id === body.player_id);
@@ -502,7 +513,7 @@ async function boot() {
 
 async function load() {
   data = await api(`room?code=${encodeURIComponent(roomCode)}`);
-  anCache.clear();
+  anCache.clear(); gamesCache.clear();
   render();
 }
 
@@ -526,7 +537,8 @@ function render() {
   document.querySelectorAll("main section").forEach((s) => s.classList.toggle("on", s.id === `tab-${currentTab}`));
   $("#sumbar").classList.toggle("on", currentTab === "record");
 
-  renderClaim(); renderRows(); renderRank(); renderExpenses(); renderHistory();
+  renderClaim(); renderRows(); renderMonths(); renderRank(); renderExpenses();
+  if (currentTab === "history") renderHistory();
   if (currentTab === "trend") renderChart();
   if (currentTab === "analysis") renderAnalysis();
 }
@@ -680,17 +692,25 @@ $("#addBtn").onclick = async () => {
   catch (e) { toast(e.message); }
 };
 
-let rankMonth = null; // null＝當月；"all"＝全部；"YYYY-MM"
-const thisMonthKey = () => ymd(new Date()).slice(0, 7);
-const rankMonthLabel = (k) => { const [y, m] = k.split("-"); return Number(y) === new Date().getFullYear() ? `${Number(m)} 月` : `${y}/${Number(m)}`; };
-function renderRank() {
-  const cur = thisMonthKey(), by = data.standingsByMonth || {};
-  const sel = rankMonth || cur;
-  const keys = [...new Set([cur, ...Object.keys(by)])].sort().reverse();
-  $("#rankMonths").innerHTML = [...keys.map((k) => [k, k === cur ? `本月` : rankMonthLabel(k)]), ["all", "全部"]]
+// ---------- 月份：排行、分析、走勢、紀錄共用同一個選擇 ----------
+let pickedMonth = null; // null＝當月；"all"＝全部；"YYYY-MM"
+const thisMonthKey = () => monthKey(Date.now());
+const scope = () => pickedMonth || thisMonthKey();
+const monthName = (k) => { const [y, m] = k.split("-"); return y === thisMonthKey().slice(0, 4) ? `${Number(m)} 月` : `${y}/${Number(m)}`; };
+const noGamesText = () => scope() === "all" ? "還沒有任何對局" : `${monthName(scope())}還沒有對局`;
+const scopedStandings = () => scope() === "all" ? data.standings : ((data.standingsByMonth || {})[scope()] || []);
+function renderMonths() {
+  const box = $("#months"), cur = thisMonthKey(), sel = scope(), left = box.scrollLeft;
+  box.hidden = currentTab === "record";
+  const keys = [...new Set([cur, ...Object.keys(data.standingsByMonth || {}), ...(data.houseMonths || []).map((m) => m.month)])].sort().reverse();
+  box.innerHTML = [[cur, "本月"], ["all", "全部"], ...keys.filter((k) => k !== cur).map((k) => [k, monthName(k)])]
     .map(([k, t]) => `<button type="button" class="chipbtn${k === sel ? " on" : ""}" data-m="${k}" aria-pressed="${k === sel}">${t}</button>`).join("");
-  $("#rankMonths").querySelectorAll(".chipbtn").forEach((b) => b.onclick = () => { rankMonth = b.dataset.m; renderRank(); });
-  const list = (sel === "all" ? data.standings : (by[sel] || [])).filter((s) => s.games > 0);
+  box.scrollLeft = left;
+  box.querySelectorAll(".chipbtn").forEach((b) => b.onclick = () => { pickedMonth = b.dataset.m === cur ? null : b.dataset.m; render(); });
+}
+
+function renderRank() {
+  const list = scopedStandings().filter((s) => s.games > 0);
   $("#rankList").innerHTML = list.length ? list.map((s, i) => `
     <div class="rank">
       <div class="medal">${i + 1}</div>
@@ -699,13 +719,13 @@ function renderRank() {
         <div class="meta">${s.games} 場・勝率 ${Math.round(s.winRate * 100)}%・場均 <span class="num">${signed(s.avg)}</span>・最佳 <span class="num">${signed(s.best)}</span></div>
       </div>
       <div class="total ${cls(s.total)}">${signed(s.total)}</div>
-    </div>`).join("") : `<div class="empty">${sel === "all" ? "還沒有任何對局" : `${rankMonthLabel(sel)}還沒有對局`}</div>`;
+    </div>`).join("") : `<div class="empty">${noGamesText()}</div>`;
 }
 
 // ---------- 分析 ----------
 let anPlayerId = null;
 let anShowAllTables = false;
-const anCache = new Map(); // player_id -> analysis（資料更新時清掉）
+const anCache = new Map(); // "player_id|月份" -> analysis（資料更新時清掉）
 
 function renderAnalysis() {
   const sel = $("#anPlayer");
@@ -719,16 +739,18 @@ function renderAnalysis() {
   sel.innerHTML = list.map((s) => `<option value="${s.player_id}" ${s.player_id === anPlayerId ? "selected" : ""}>${esc(s.name)}${s.player_id === data.me.player ? "（我）" : ""}</option>`).join("");
   $("#anHouseNote").textContent = houseNames.length ? `「${houseNames.join("、")}」是台費帳戶，不列入分析。` : "";
   sel.onchange = () => { anPlayerId = sel.value; anShowAllTables = false; renderAnalysis(); };
-  const cached = anCache.get(anPlayerId);
+  const month = scope(), key = `${anPlayerId}|${month}`;
+  const cached = anCache.get(key);
   if (cached) return drawAnalysis(cached);
   $("#anBody").innerHTML = `<div class="card empty">計算中…</div>`;
-  const want = anPlayerId;
-  api(`analysis?code=${encodeURIComponent(roomCode)}&player=${encodeURIComponent(want)}`)
-    .then((a) => { anCache.set(want, a); if (want === anPlayerId && currentTab === "analysis") drawAnalysis(a); })
-    .catch((e) => { $("#anBody").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
+  api(`analysis?code=${encodeURIComponent(roomCode)}&player=${encodeURIComponent(anPlayerId)}&month=${month}`)
+    .then((a) => { anCache.set(key, a); if (key === `${anPlayerId}|${scope()}` && currentTab === "analysis") drawAnalysis(a); })
+    .catch((e) => { if (key === `${anPlayerId}|${scope()}`) $("#anBody").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
 }
 
 function drawAnalysis(a) {
+  if (!a.games) { $("#anBody").innerHTML = `<div class="card empty">${esc(a.name)} ${noGamesText()}</div>`; return; }
+  const when = scope() === "all" ? "目前" : monthName(scope());
   const min = a.minPairGames || 3;
   const pctS = (r) => `${Math.round(r * 100)}%`;
   const day = (iso) => new Date(iso).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" });
@@ -742,7 +764,7 @@ function drawAnalysis(a) {
 
   // 名次（不含台費帳戶）
   const house = new Set(data.players.filter((p) => p.house).map((p) => p.id));
-  const ranked = data.standings.filter((s) => s.games > 0 && !house.has(s.player_id));
+  const ranked = scopedStandings().filter((s) => s.games > 0 && !house.has(s.player_id));
   const rank = ranked.findIndex((s) => s.player_id === a.player_id) + 1;
   const n = ranked.length;
 
@@ -755,8 +777,8 @@ function drawAnalysis(a) {
   const atm = solid.length && solid[0].avgDiff > 0 ? solid[0] : null;
 
   // ── 一句話總結 ──
-  const head = a.total > 0 ? (rank === 1 ? "目前全房最大贏家 👑" : `整體贏 ${a.total}`)
-    : a.total < 0 ? (rank === n && n > 1 ? `目前全房輸最多` : `整體輸 ${-a.total}`) : "整體打平";
+  const head = a.total > 0 ? (rank === 1 ? `${when}全房最大贏家 👑` : `整體贏 ${a.total}`)
+    : a.total < 0 ? (rank === n && n > 1 ? `${when}全房輸最多` : `整體輸 ${-a.total}`) : "整體打平";
   const pts = (a.recent || []).map((g) => g.points);
   const sd = pts.length > 1 ? Math.sqrt(pts.reduce((s, p) => s + (p - a.avg) ** 2, 0) / pts.length) : 0;
   const bullets = [];
@@ -779,7 +801,7 @@ function drawAnalysis(a) {
 
   // ── 三個大數字 ──
   const kpis = `<div class="kpis">
-    ${kpi("累計", `<span class="${cls(a.total)}">${signed(a.total)}</span>`, n > 1 ? `第 ${rank} 名` : "")}
+    ${kpi(scope() === "all" ? "累計" : `${when}累計`, `<span class="${cls(a.total)}">${signed(a.total)}</span>`, n > 1 ? `第 ${rank} 名` : "")}
     ${kpi("場均", `<span class="${cls(a.avg)}">${r0(a.avg)}</span>`, `${a.games} 場`)}
     ${kpi("勝率", pctS(a.winRate), `${a.wins} 勝 ${a.games - a.wins} 敗`)}
   </div>`;
@@ -924,14 +946,22 @@ const MAX_PICK = PALETTE.length;
 let trendPick = null; // 被強調的 player_id（依點選順序），null＝還沒選過，用預設
 const trendColor = new Map(); // player_id -> 顏色，選取期間固定不變
 function renderChart() {
-  const { labels } = data.series;
+  // 選了月份：只取那個月的場次，並扣掉之前的累計，從 0 開始畫
+  const inScope = data.series.labels.map((_, i) => i)
+    .filter((i) => scope() === "all" || data.series.months?.[i] === scope());
+  const labels = inScope.map((i) => data.series.labels[i]);
+  const rebased = data.series.series.map((s) => {
+    const base = inScope.length && inScope[0] > 0 ? s.values[inScope[0] - 1] : 0;
+    return { ...s, values: inScope.map((i) => s.values[i] - base) };
+  });
   // 台費帳戶不畫；只畫有打過的人，依目前累計排序
   const house = new Set(data.players.filter((p) => p.house).map((p) => p.id));
-  const active = data.series.series
+  const active = rebased
     .filter((s) => !house.has(s.player_id) && s.values.some((v) => v !== 0))
     .sort((a, b) => b.values[b.values.length - 1] - a.values[a.values.length - 1]);
   const ctx = $("#chart");
   if (chart) { chart.destroy(); chart = null; }
+  $("#chartEmpty").textContent = noGamesText();
   $("#chartEmpty").hidden = labels.length > 0;
   ctx.parentElement.hidden = !labels.length;
   $("#trendPick").hidden = !labels.length;
@@ -1009,7 +1039,6 @@ function renderChart() {
 }
 
 // ---------- 額外消費（例如飲料錢），跟牌局輸贏分開 ----------
-let expShowAll = false;
 const EXP_ITEMS = ["飲料", "宵夜", "零食", "便當"];
 function renderExpenses() {
   const box = $("#expenses");
@@ -1018,20 +1047,19 @@ function renderExpenses() {
   const months = data.houseMonths || [];
   const houseNames = data.players.filter((p) => p.house).map((p) => p.name);
   const hasHouse = houseNames.length > 0;
-  const now = ymd(new Date()).slice(0, 7);
-  const cur = months.find((m) => m.month === now) || { income: 0, expense: 0, net: 0, games: 0 };
+  const sel = scope(), zero = { income: 0, expense: 0, net: 0, games: 0 };
+  const cur = sel !== "all" ? months.find((m) => m.month === sel) || zero
+    : months.reduce((a, m) => ({ income: a.income + m.income, expense: a.expense + m.expense, net: a.net + m.net, games: a.games + m.games }), zero);
+  const selName = sel === "all" ? "全部" : monthName(sel);
   const md = (iso) => new Date(iso).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" });
-  const monthLabel = (k) => { const [y, m] = k.split("-"); return Number(y) === new Date().getFullYear() ? `${Number(m)} 月` : `${y}/${Number(m)}`; };
-
-  const shown = expShowAll ? expenses : expenses.filter((e) => ymd(new Date(e.spent_at)).slice(0, 7) === now);
-  const older = expenses.length - shown.length;
+  const shown = expenses.filter((e) => sel === "all" || monthKey(e.spent_at) === sel);
   const kpi = (k, v, sub = "") => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div>`;
 
   box.innerHTML = `<div class="card">
     <div class="exphead"><h3>🧾 ${hasHouse ? `${esc(houseNames.join("、"))}的消費` : "額外消費"}</h3><span class="muted">不算進輸贏</span></div>
     <div class="kpis ${hasHouse ? "" : "one"}" style="margin:8px 0 4px">
-      ${hasHouse ? kpi(`${monthLabel(now)}台費`, `<span class="pos">${signed(cur.income)}</span>`, `${cur.games} 場`) : ""}
-      ${kpi(`${monthLabel(now)}消費`, `<span class="${cur.expense ? "neg" : ""}">${cur.expense ? `-${cur.expense}` : 0}</span>`)}
+      ${hasHouse ? kpi(`${selName}台費`, `<span class="pos">${signed(cur.income)}</span>`, `${cur.games} 場`) : ""}
+      ${kpi(`${selName}消費`, `<span class="${cur.expense ? "neg" : ""}">${cur.expense ? `-${cur.expense}` : 0}</span>`)}
       ${hasHouse ? kpi("結餘", `<span class="${cls(cur.net)}">${signed(cur.net)}</span>`) : ""}
     </div>
     ${me.isAdmin ? `<div class="expform">
@@ -1050,18 +1078,15 @@ function renderExpenses() {
         <span class="muted num">${md(e.spent_at)}</span><span class="it">${esc(e.item)}</span>
         <b class="num neg">-${e.amount}</b>
         ${me.isAdmin ? `<button class="del expdel" data-id="${e.id}" aria-label="刪除 ${esc(e.item)}">刪除</button>` : ""}
-      </div>`).join("") : `<div class="muted" style="padding:8px 0">${monthLabel(now)}還沒有消費紀錄</div>`}
+      </div>`).join("") : `<div class="muted" style="padding:8px 0">${sel === "all" ? "" : selName}還沒有消費紀錄</div>`}
     </div>
-    ${older > 0 ? `<button class="linkbtn" id="expMore">顯示更早的 ${older} 筆</button>` : ""}
     ${months.length ? `<details class="sub"><summary class="linkbtn">每月結算</summary>
       <table class="t"><tr><th>月份</th>${hasHouse ? "<th>台費</th>" : ""}<th>消費</th>${hasHouse ? "<th>結餘</th>" : ""}</tr>
-      ${months.map((m) => `<tr><td>${monthLabel(m.month)}</td>${hasHouse ? `<td class="num pos">${signed(m.income)}</td>` : ""}
+      ${months.map((m) => `<tr><td>${monthName(m.month)}</td>${hasHouse ? `<td class="num pos">${signed(m.income)}</td>` : ""}
         <td class="num ${m.expense ? "neg" : "muted"}">${m.expense ? `-${m.expense}` : 0}</td>${hasHouse ? `<td class="num ${cls(m.net)}">${signed(m.net)}</td>` : ""}</tr>`).join("")}
       </table></details>` : ""}
   </div>`;
 
-  const more = $("#expMore");
-  if (more) more.onclick = () => { expShowAll = true; renderExpenses(); };
   box.querySelectorAll(".chipbtn").forEach((b) => b.onclick = () => { $("#expItem").value = b.dataset.item; $("#expAmount").focus(); });
   const add = $("#expAdd");
   if (add) add.onclick = async () => {
@@ -1084,9 +1109,24 @@ function renderExpenses() {
   });
 }
 
+const gamesCache = new Map(); // "YYYY-MM" -> 那個月的對局（資料更新時清掉）
 function renderHistory() {
-  const { recent, me } = data;
-  $("#history").innerHTML = recent.length ? recent.map((g) => `
+  const month = scope();
+  if (month === "all") return drawHistory(data.recent);
+  const cached = gamesCache.get(month);
+  if (cached) return drawHistory(cached);
+  const still = () => currentTab === "history" && scope() === month;
+  $("#history").innerHTML = `<div class="empty">載入中…</div>`;
+  api(`games?code=${encodeURIComponent(roomCode)}&month=${month}`)
+    .then((r) => { gamesCache.set(month, r.games); if (still()) drawHistory(r.games); })
+    .catch((e) => { if (still()) $("#history").innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
+}
+
+function drawHistory(recent) {
+  const { me } = data;
+  const more = scope() === "all" && data.totalGames > recent.length
+    ? `<div class="muted" style="margin:0 2px 8px">只列最近 ${recent.length} 場，更早的請選月份。</div>` : "";
+  $("#history").innerHTML = more + (recent.length ? recent.map((g) => `
     <div class="card game">
       <div style="min-width:0">
         <div><b class="num">#${g.no}</b> <span class="muted">${new Date(g.played_at).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
@@ -1098,7 +1138,7 @@ function renderHistory() {
         ${g.scores.filter((s) => !isHouse(s.player_id)).length >= 4 ? `<button class="del splitbtn" data-id="${g.id}">拆兩桌</button>` : ""}
         <button class="del" data-id="${g.id}">刪除</button>
       </div>` : ""}
-    </div>`).join("") : `<div class="empty">還沒有任何對局</div>`;
+    </div>`).join("") : `<div class="empty">${noGamesText()}</div>`);
   $("#history").querySelectorAll(".redate").forEach((b) => b.onclick = () => {
     const card = b.closest(".game");
     if (card.querySelector(".datefix")) return;
@@ -1120,7 +1160,7 @@ function renderHistory() {
   $("#history").querySelectorAll(".splitbtn").forEach((b) => b.onclick = () => {
     const card = b.closest(".game");
     if (card.querySelector(".split")) return;
-    const game = data.recent.find((g) => g.id === b.dataset.id);
+    const game = recent.find((g) => g.id === b.dataset.id);
     openSplit(card.firstElementChild, game.scores, {
       confirmText: (n1, n2) => `拆成兩桌：\n桌 1：${n1}\n桌 2：${n2}\n\n原本這一場會被兩桌取代，確定嗎？`,
       onConfirm: async (tables) => { await post("game/split", { game_id: game.id, tables }); toast("已拆成兩桌"); },

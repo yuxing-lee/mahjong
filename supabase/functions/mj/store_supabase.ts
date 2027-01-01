@@ -100,9 +100,10 @@ export class SupabaseStore implements Store {
     if (error) throw error;
     const ids = (games ?? []).map((g) => g.id);
     const scores: Score[] = [];
-    for (let i = 0; i < ids.length; i += 200) {
+    // 一次查詢最多回 1000 列，超過會被默默截斷；每批 50 場確保不會超過
+    for (let i = 0; i < ids.length; i += 50) {
       const { data, error: e2 } = await this.db.from("scores")
-        .select("game_id,player_id,points").in("game_id", ids.slice(i, i + 200));
+        .select("game_id,player_id,points").in("game_id", ids.slice(i, i + 50));
       if (e2) throw e2;
       scores.push(...(data ?? []));
     }

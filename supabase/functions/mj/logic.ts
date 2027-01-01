@@ -134,7 +134,8 @@ export function cumulativeSeries(players: Player[], games: Game[], scores: Score
       sr.values.push(running.get(sr.player_id)!);
     }
   }
-  return { labels: games.map((_, i) => `#${i + 1}`), series };
+  // months：每一場所屬的月份，讓前端可以只畫某個月
+  return { labels: games.map((_, i) => `#${i + 1}`), months: games.map((g) => monthOf(g.played_at)), series };
 }
 
 export function signed(n: number): string {
@@ -193,6 +194,16 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 export function monthOf(iso: string): string {
   const d = new Date(new Date(iso).getTime() + 8 * 3600e3);
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** 只看某個月的個人分析；months（每月輸贏）仍列出所有月份。scope 是 "YYYY-MM" 或 "all" */
+export function computeScopedAnalysis(
+  playerId: string, players: Player[], games: Game[], scores: Score[], scope: string,
+): Analysis | null {
+  const all = computeAnalysis(playerId, players, games, scores);
+  if (!all || scope === "all") return all;
+  const a = computeAnalysis(playerId, players, games.filter((g) => monthOf(g.played_at) === scope), scores)!;
+  return { ...a, months: all.months };
 }
 
 /** "2026-12" → 「12 月」；不是今年就帶年份「2025 年 12 月」 */

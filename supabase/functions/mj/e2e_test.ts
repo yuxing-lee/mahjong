@@ -119,6 +119,17 @@ Deno.test("群組完整流程 + LIFF API", async () => {
   let rm = (await api(ADMIN, `room?code=${code}`)).body;
   await say(OTHER, "/戰績");
   ok(JSON.stringify(sent.at(-1)!.body).includes('"/戰績 2026-01"'), "卡片要有切到前一個有對局月份的按鈕");
+  // 其他功能的分月
+  ok((await say(OTHER, "/分析 小明 2026-01")).includes("1 場）") && lastText().includes("累計 +7"));
+  ok((await say(OTHER, "/分析 2026-01")).includes("阿華 的分析"), "只打月份＝看自己");
+  ok((await say(OTHER, "/分析 小明 2020/3")).includes("還沒有對局"));
+  ok((await say(OTHER, "/分析 小明 全部")).includes("全部・4 場"));
+  const anJan = (await api(OTHER, `analysis?code=${code}&player=${id("小明")}&month=2026-01`)).body;
+  eq([anJan.games, anJan.total, anJan.months.length], [1, 7, 2]);
+  const gJan = (await api(OTHER, `games?code=${code}&month=2026-01`)).body.games;
+  eq(gJan.map((g: any) => [g.no, g.scores[0].points]), [[1, 7]]);
+  eq((await api(OTHER, `games?code=${code}&month=x`)).status, 400);
+  eq([rm.series.months.length, rm.series.months[0]], [4, "2026-01"]);
   await say(OTHER, "/戰績 2026-01");
   ok(JSON.stringify(sent.at(-1)!.body).includes("1場 100%") && JSON.stringify(sent.at(-1)!.body).includes("+7"), "只算那個月");
   const backdated = rm.recent.find((g: any) => g.played_at === past);
@@ -151,6 +162,7 @@ Deno.test("群組完整流程 + LIFF API", async () => {
   eq((await api(OTHER, "expense", { code, item: "宵夜", amount: 200 })).status, 403);
   eq((await api(ADMIN, "expense", { code, item: "", amount: 200 })).status, 400);
   eq((await api(ADMIN, "expense", { code, item: "宵夜", amount: 200, spent_at: "2026-02-01T12:00:00Z" })).status, 200);
+  ok((await say(OTHER, "/消費 2026/2")).includes("額外消費 -200"), "非管理員可以看某個月的帳");
   let er = (await api(ADMIN, `room?code=${code}`)).body;
   eq(er.expenses.map((e: any) => [e.item, e.amount]), [["飲料", 300], ["宵夜", 200]]);
   ok(er.houseMonths.some((m: any) => m.month === "2026-02" && m.expense === 200));

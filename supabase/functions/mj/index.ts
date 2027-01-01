@@ -23,8 +23,8 @@
 // 沒設定 LINE_CHANNEL_ACCESS_TOKEN 時，Bot 要送的訊息只會印在 console，方便本機測試。
 
 import {
-  type Analysis, computeAnalysis, computeStandings, cumulativeSeries, formatGameLine, houseLedger, makeRoomCode,
-  monthLabel, monthOf, parseMonthArg, parseExpenseText, parseScoreText, signed, type Standing, standingsByMonth, validateEntries, validateSplit,
+  type Analysis, computeScopedAnalysis, computeStandings, cumulativeSeries, formatGameLine, houseLedger, makeRoomCode,
+  monthLabel, monthOf, parseMonthArg, parseExpenseText, parseScoreText, signed, type Game, type Player, type Score, type Standing, standingsByMonth, validateEntries, validateSplit,
 } from "./logic.ts";
 import { checkExpense, isRoomAdmin, makeStore, parsePlayedAt, type Room, UserError } from "./store.ts";
 
@@ -242,13 +242,15 @@ const pct = (r: number) => `${Math.round(r * 100)}%`;
 /** 夥伴、剋星這類「挑一個代表」的統計，至少要同桌幾場才列出 */
 const MIN_PAIR_GAMES = 3;
 
-function analysisText(a: Analysis, room: Room) {
-  if (!a.games) return `${a.name} 還沒有任何對局。`;
+function analysisText(a: Analysis, room: Room, scopeLabel: string) {
+  if (!a.games) {
+    return scopeLabel === "全部" ? `${a.name} 還沒有任何對局。` : `${a.name} ${scopeLabel}還沒有對局。\n看全部請輸入：/分析 ${a.name} 全部`;
+  }
   const pairs = a.partners.filter((p) => p.games >= MIN_PAIR_GAMES);
   const rivals = a.rivals.filter((p) => p.games >= MIN_PAIR_GAMES);
   const streak = a.streak > 0 ? `連勝 ${a.streak} 場 🔥` : a.streak < 0 ? `連敗 ${-a.streak} 場` : "—";
   const lines = [
-    `📊 ${a.name} 的分析（${a.games} 場）`,
+    `📊 ${a.name} 的分析（${scopeLabel}・${a.games} 場）`,
     `勝率 ${pct(a.winRate)}｜場均 ${signed(a.avg)}｜累計 ${signed(a.total)}`,
     `近 ${a.last10Games} 場場均 ${signed(a.last10Avg)}｜目前 ${streak}`,
   ];
@@ -287,12 +289,13 @@ const HELP = [
   "/戰績　看這個月的排行榜",
   "/戰績 12月　看某個月（也可以打「上個月」「全部」）",
   "/最近　看最近 5 場",
-  "/分析 名字　某人的勝率、最順的同桌、剋星（不打名字＝看自己）",
+  "/分析 名字　某人這個月的勝率、最順的同桌、剋星（不打名字＝看自己）",
+  "/分析 名字 全部　看全部；也可以打「12月」「上個月」",
   "/撤銷　刪掉最後一場（管理員）",
   "/刪房　刪除這個房間和所有紀錄（管理員）",
   "/設台費 名字　把場主設備錢之類的帳戶排除在分析外（管理員）",
   "/消費 飲料 300　記一筆額外消費，不算進輸贏（管理員）",
-  "/消費　看這個月的台費收入、消費和結餘",
+  "/消費　看這個月的台費收入、消費和結餘（/消費 12月 看某個月）",
   "/設管理員 @某人　把他設成管理員（管理員）",
   "/移除管理員 @某人　取消他的管理員（管理員）",
   "/管理員　看目前有哪些管理員",
@@ -305,22 +308,21 @@ const HELP = [
 ].join("\n");
 
 /** 這個月的台費收入、額外消費、結餘，加上最近幾筆消費 */
-async function expenseSummary(room: Room, head = "") {
+async function expenseSummary(room: Room, head = "", month = monthOf(new Date().toISOString())) {
   const [players, { games, scores }, expenses] = await Promise.all([
     store.playersOf(room.id), store.gamesOf(room.id), store.expensesOf(room.id),
   ]);
-  const month = monthOf(new Date().toISOString());
   const row = houseLedger(players, games, scores, expenses).find((m) => m.month === month);
   const houseName = players.filter((p) => p.is_house).map((p) => p.name).join("、");
   const recent = expenses.filter((e) => monthOf(e.spent_at) === month).slice(0, 5)
     .map((e) => `・${mdTaipei(e.spent_at)} ${e.item} ${e.amount}`);
   const lines: string[] = [];
   if (head) lines.push(head);
-  lines.push(`🧾 ${room.name}｜${Number(month.slice(5))} 月${houseName ? `（${houseName}）` : ""}`);
+  lines.push(`🧾 ${room.name}｜${monthLabel(month, monthOf(new Date().toISOString()))}${houseName ? `（${houseName}）` : ""}`);
   if (houseName) lines.push(`台費收入 ${signed(row?.income ?? 0)}（${row?.games ?? 0} 場）`);
   lines.push(`額外消費 -${row?.expense ?? 0}`);
   if (houseName) lines.push(`結餘 ${signed(row?.net ?? 0)}`);
-  lines.push("", recent.length ? `最近的消費：\n${recent.join("\n")}` : "這個月還沒有消費紀錄");
+  lines.push("", recent.length ? `最近的消費：\n${recent.join("\n")}` : "這個月份沒有消費紀錄");
   lines.push("", `明細：記分頁 → 紀錄\n${liffUrl(room)}`);
   return lines.join("\n");
 }
@@ -406,20 +408,31 @@ async function handleEvent(ev: any) {
 
       case "/分析": {
         const [players, { games, scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
-        const name = args.replace(/^@/, "").trim();
+        // 最後一段可以是月份（名字不能有數字，不會混淆；名字剛好叫「全部」之類時以名字優先）
+        const current = monthOf(new Date().toISOString());
+        const words = args.replace(/^@/, "").trim().split(/\s+/).filter(Boolean);
+        const tail = words.at(-1) ?? "";
+        const tailScope = tail && !(words.length === 1 && players.some((p) => p.name === tail)) ? parseMonthArg(tail, current) : null;
+        const scope = tailScope ?? current;
+        const name = (tailScope ? words.slice(0, -1) : words).join(" ");
         const target = name
           ? players.find((p) => p.name === name)
           : players.find((p) => p.line_user_id && p.line_user_id === userId);
         if (!target) {
           return void await r([text(name
             ? `找不到玩家「${name}」。目前玩家：${players.map((p) => p.name).join("、")}`
-            : `用法：/分析 名字\n或先到記分頁「認領」自己的名字，之後打 /分析 就會看自己的。`)]);
+            : `用法：/分析 名字（本月）、/分析 名字 12月、/分析 名字 全部\n或先到記分頁「認領」自己的名字，之後打 /分析 就會看自己的。`)]);
         }
         if (target.is_house) return void await r([text(`「${target.name}」是台費帳戶，不列入分析。`)]);
-        return void await r([text(analysisText(computeAnalysis(target.id, players, games, scores)!, room))]);
+        return void await r([text(analysisText(
+          computeScopedAnalysis(target.id, players, games, scores, scope)!, room, scope === "all" ? "全部" : monthLabel(scope, current),
+        ))]);
       }
 
-      case "/消費":
+      case "/消費": {
+        // 「12月」「2026/12」「上個月」是看帳；單純數字（/消費 300）仍然是記一筆
+        const viewMonth = /月|^\d{4}[-/.]\d{1,2}$/.test(args.trim()) ? parseMonthArg(args, monthOf(new Date().toISOString())) : null;
+        if (viewMonth) return void await r([text(await expenseSummary(room, "", viewMonth))]);
         if (args.trim() && !isAdmin) return void await r([text("只有管理員可以記消費。輸入 /消費 可以看這個月的帳。")]);
         if (args.trim()) {
           const parsed = parseExpenseText(args);
@@ -428,6 +441,7 @@ async function handleEvent(ev: any) {
           await store.addExpense(room.id, userId!, item, amount);
         }
         return void await r([text(await expenseSummary(room, args.trim() ? "🧾 已記錄。" : ""))]);
+      }
 
       case "/最近": {
         const [players, { games, scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
@@ -562,6 +576,20 @@ async function handleWebhook(req: Request) {
 
 // ───────────────────────── LIFF API ─────────────────────────
 
+/** 紀錄分頁的對局清單，由新到舊；no 是全部場次中的第幾場。有 month 就只列那個月 */
+function gameCards(players: Player[], games: Game[], scores: Score[], month?: string) {
+  const names = new Map(players.map((p) => [p.id, p.name]));
+  const byGame = new Map<string, Score[]>();
+  for (const s of scores) byGame.set(s.game_id, [...(byGame.get(s.game_id) ?? []), s]);
+  return games.map((g, i) => ({ g, no: i + 1 })).filter(({ g }) => !month || monthOf(g.played_at) === month)
+    .reverse().map(({ g, no }) => ({
+      id: g.id, played_at: g.played_at, note: g.note, no,
+      scores: (byGame.get(g.id) ?? [])
+        .map((s) => ({ player_id: s.player_id, name: names.get(s.player_id) ?? "?", points: s.points }))
+        .sort((a, b) => b.points - a.points),
+    }));
+}
+
 async function handleApi(req: Request, route: string) {
   const me = await verifyIdToken(req);
   const url = new URL(req.url);
@@ -576,13 +604,7 @@ async function handleApi(req: Request, route: string) {
     const [players, { games, scores }, expenses] = await Promise.all([
       store.playersOf(room.id), store.gamesOf(room.id), store.expensesOf(room.id),
     ]);
-    const names = new Map(players.map((p) => [p.id, p.name]));
-    const recent = games.map((g, i) => ({ g, no: i + 1 })).slice(-30).reverse().map(({ g, no }) => ({
-      id: g.id, played_at: g.played_at, note: g.note, no,
-      scores: scores.filter((s) => s.game_id === g.id)
-        .map((s) => ({ player_id: s.player_id, name: names.get(s.player_id) ?? "?", points: s.points }))
-        .sort((a, b) => b.points - a.points),
-    }));
+    const recent = gameCards(players, games, scores).slice(0, 30);
     return json({
       room: { name: room.name, code: room.code, linked: !!room.line_group_id },
       me: { isAdmin, player: players.find((p) => p.line_user_id === me.userId)?.id ?? null },
@@ -597,9 +619,19 @@ async function handleApi(req: Request, route: string) {
     });
   }
 
+  // 某個月的所有對局（room 只附最近 30 場）
+  if (route === "games" && req.method === "GET") {
+    const month = String(url.searchParams.get("month") ?? "");
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400, "月份格式不對");
+    const [players, { games, scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
+    return json({ games: gameCards(players, games, scores, month) });
+  }
+
   if (route === "analysis" && req.method === "GET") {
     const [players, { games, scores }] = await Promise.all([store.playersOf(room.id), store.gamesOf(room.id)]);
-    const a = computeAnalysis(String(url.searchParams.get("player") ?? ""), players, games, scores);
+    const a = computeScopedAnalysis(
+      String(url.searchParams.get("player") ?? ""), players, games, scores, url.searchParams.get("month") || "all",
+    );
     if (!a) throw new HttpError(404, "找不到這位玩家，或他是台費帳戶");
     return json({ ...a, minPairGames: MIN_PAIR_GAMES });
   }
